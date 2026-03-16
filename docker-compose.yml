@@ -1,0 +1,89 @@
+# ==================================================================
+# Docker Compose — orchestrates all services
+# ==================================================================
+# Running `docker compose up` starts THREE services:
+#   1. Redis     — caching and rate limiting
+#   2. PostgreSQL — cost tracking and usage logs
+#   3. Gateway    — your LLM proxy (this project)
+#
+# All services are on the same Docker network, so they can
+# communicate using service names (e.g., "redis:6379").
+
+services:
+  # ---------------------------------------------------------------
+  # Redis — in-memory data store
+  # ---------------------------------------------------------------
+  # Used for:
+  #   - Caching LLM responses (cache package)
+  #   - Rate limiting counters (ratelimit package)
+  redis:
+    image: redis:7-alpine          # Alpine variant = smaller image
+    container_name: llm-redis
+    ports:
+      - "6379:6379"                # Expose Redis on localhost:6379
+    volumes:
+      - redis_data:/data           # Persist data across container restarts
+    restart: unless-stopped        # Auto-restart unless explicitly stopped
+    healthcheck:                   # Docker checks if Redis is ready
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------------------------------------------------
+  # PostgreSQL — relational database
+  # ---------------------------------------------------------------
+  # Used for:
+  #   - Storing usage logs (cost package)
+  #   - Analytics queries (total cost per key, etc.)
+  postgres:
+    image: postgres:16-alpine
+    container_name: llm-postgres
+    environment:
+      POSTGRES_USER: llmgateway       # Database username
+      POSTGRES_PASSWORD: llmgateway   # Database password
+      POSTGRES_DB: llmgateway         # Database name
+    ports:
+      - "5433:5432"                   # Mapped to 5433 to avoid conflict with local Postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data  # Persist data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llmgateway"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------------------------------------------------
+  # LLM Gateway — the proxy service (this project)
+  # ---------------------------------------------------------------
+  gateway:
+    build:
+      context: .                      # Build from Dockerfile in this directory
+      dockerfile: Dockerfile
+    container_name: llm-gateway
+    ports:
+      - "8080:8080"                   # Expose gateway on localhost:8080
+    environment:
+      # Override config.yaml values with environment variables.
+      # Docker Compose uses service names for networking:
+      #   - "redis" resolves to the Redis container's IP
+      #   - "postgres" resolves to the PostgreSQL container's IP
+      REDIS_ADDR: "redis:6379"
+      POSTGRES_DSN: "postgres://llmgateway:llmgateway@postgres:5432/llmgateway?sslmode=disable"
+    depends_on:
+      redis:
+        condition: service_healthy    # Wait for Redis to be ready
+      postgres:
+        condition: service_healthy    # Wait for Postgres to be ready
+    restart: unless-stopped
+
+# ---------------------------------------------------------------
+# Named volumes — persist data across container restarts
+# ---------------------------------------------------------------
+# Without volumes, all data is lost when containers are recreated.
+# Named volumes are managed by Docker and survive `docker compose down`.
+# To truly delete them: `docker compose down -v`
+volumes:
+  redis_data:
+  postgres_data:

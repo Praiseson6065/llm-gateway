@@ -1,0 +1,126 @@
+# ============================================================
+# LLM Gateway Configuration
+# ============================================================
+# This file controls every aspect of the gateway:
+#   - Which port it listens on
+#   - How to connect to Redis (cache + rate limiting)
+#   - How to connect to PostgreSQL (cost tracking)
+#   - Which API keys are allowed and their rate limits
+#   - Which LLM providers to use and in what order
+#   - How much each model costs per 1K tokens
+# ============================================================
+
+# --- Server settings ---
+server:
+  port: 8080                    # The port the HTTP server listens on
+
+# --- Redis settings ---
+# Redis is used for two things:
+#   1. Caching LLM responses (so identical prompts don't cost you twice)
+#   2. Rate limiting (tracking how many requests each key has made)
+redis:
+  addr: "localhost:6379"        # Redis server address
+  password: ""                  # Leave empty if no password
+  db: 0                         # Redis database number (0-15)
+
+# --- PostgreSQL settings ---
+# Postgres stores usage logs — every request's token count, cost,
+# latency, and whether it was a cache hit. This powers your dashboard.
+postgres:
+  dsn: "postgres://llmgateway:llmgateway@localhost:5433/llmgateway?sslmode=disable"
+
+# --- Cache settings ---
+cache:
+  ttl: "1h"                     # How long cached responses live
+                                 # "1h" = 1 hour, "30m" = 30 minutes
+
+# --- API Keys ---
+# Each key maps to a "tier" which determines rate limits.
+# In production, you'd store these in a database or secrets manager.
+# Format: key → { tier, requests_per_minute }
+api_keys:
+  "test-key-free":
+    tier: "free"
+    requests_per_minute: 10      # Free tier: 10 requests/minute
+
+  "test-key-paid":
+    tier: "paid"
+    requests_per_minute: 1000    # Paid tier: 1000 requests/minute
+
+  "test-key-enterprise":
+    tier: "enterprise"
+    requests_per_minute: 10000   # Enterprise: 10K requests/minute
+
+# --- LLM Providers ---
+# Listed in priority order — the router tries the first provider,
+# and falls back to the next one if it fails.
+# 
+# Each provider needs:
+#   name     — a human-readable identifier
+#   type     — "groq", "gemini", or "ollama"
+#   base_url — the API endpoint
+#   api_key  — your secret key (leave empty for Ollama)
+#   models   — which models are available from this provider
+#   priority — lower number = tried first
+providers:
+  - name: "groq"
+    type: "groq"
+    base_url: "https://api.groq.com/openai/v1"
+    api_key: "<GROQ_API_KEY>"         # Replace with real key
+    models:
+      - "llama-3.3-70b-versatile"
+      - "llama-3.1-8b-instant"
+      - "mixtral-8x7b-32768"
+    priority: 1                           # Tried first (free/fast)
+
+  - name: "gemini"
+    type: "gemini"
+    base_url: "https://generativelanguage.googleapis.com/v1beta"
+    api_key: "<GEMINI_API_KEY>"       # Replace with real key
+    models:
+      - "gemini-1.5-flash"
+      - "gemini-1.5-pro"
+    priority: 2                           # Tried second
+
+  - name: "ollama"
+    type: "ollama"
+    base_url: "http://localhost:11434"
+    api_key: ""                           # Ollama doesn't need a key
+    models:
+      - "llama3"
+      - "mistral"
+    priority: 3                           # Last resort (local)
+
+# --- Pricing ---
+# Cost per 1,000 tokens for each model.
+# Used by the cost tracker to calculate how much each request costs.
+# input  = tokens in the prompt (what you send)
+# output = tokens in the completion (what the LLM returns)
+pricing:
+  "llama-3.3-70b-versatile":
+    input: 0.00059                        # $0.00059 per 1K input tokens
+    output: 0.00079                       # $0.00079 per 1K output tokens
+
+  "llama-3.1-8b-instant":
+    input: 0.00005
+    output: 0.00008
+
+  "mixtral-8x7b-32768":
+    input: 0.00024
+    output: 0.00024
+
+  "gemini-1.5-flash":
+    input: 0.000075
+    output: 0.0003
+
+  "gemini-1.5-pro":
+    input: 0.00125
+    output: 0.005
+
+  "llama3":
+    input: 0.0                            # Free — running locally
+    output: 0.0
+
+  "mistral":
+    input: 0.0
+    output: 0.0
